@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Pointman</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #05080c; }
+  #screen { position: fixed; inset: 0; touch-action: none; cursor: grab; }
+  #screen:active { cursor: grabbing; }
+  #chip {
+    position: fixed; top: 14px; left: 14px; z-index: 10; pointer-events: none;
+    font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0.14em; padding: 6px 10px; border-radius: 999px;
+    color: #8b949e; background: rgba(13, 17, 23, 0.72);
+    border: 1px solid rgba(48, 54, 61, 0.9);
+  }
+  #chip.live { color: #3fb950; border-color: rgba(63, 185, 80, 0.55); }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+<div id="screen"></div>
+<div id="chip">UNAVAILABLE</div>
+<script>
+(function () {
+  "use strict";
+
+  // Endpoint: default loopback bridge. A one-time override may arrive in the
+  // URL hash (#ws=ws://127.0.0.1:8765); the hash is cleared right after read.
+  var endpoint = "ws://127.0.0.1:8765";
+  try {
+    var m = /[#&]ws=([^&]+)/.exec(window.location.hash || "");
+    if (m) {
+      var candidate = decodeURIComponent(m[1]);
+      if (/^wss?:\/\//.test(candidate)) endpoint = candidate;
+    }
+    if (window.location.hash) {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  } catch (e) { /* keep default endpoint */ }
+
+  var chip = document.getElementById("chip");
+  var container = document.getElementById("screen");
+
+  var scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x05080c, 0.012);
+  var camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 1000);
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  container.appendChild(renderer.domElement);
+
+  // Orbit state (drag to orbit, wheel/pinch to zoom).
+  var theta = 0.6, phi = 0.95, radius = 38;
+  function placeCamera() {
+    phi = Math.max(0.15, Math.min(1.45, phi));
+    radius = Math.max(14, Math.min(90, radius));
+    camera.position.set(
+      radius * Math.sin(phi) * Math.sin(theta),
+      radius * Math.cos(phi),
+      radius * Math.sin(phi) * Math.cos(theta)
+    );
+    camera.lookAt(0, 0, 0);
+  }
+  placeCamera();
+
+  var world = new THREE.Group();
+  scene.add(world);
+  world.add(new THREE.GridHelper(64, 32, 0x1f6feb, 0x141c26));
+  [9, 18, 27].forEach(function (r) {
+    var ring = new THREE.Mesh(
+      new THREE.RingGeometry(r - 0.09, r, 96),
+      new THREE.MeshBasicMaterial({ color: 0x1d5c38, side: THREE.DoubleSide, transparent: true, opacity: 0.8 })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.02;
+    world.add(ring);
+  });
+
+  var center = new THREE.Mesh(
+    new THREE.OctahedronGeometry(1.35, 0),
+    new THREE.MeshBasicMaterial({ color: 0x58a6ff, wireframe: true })
+  );
+  center.position.y = 1.1;
+  world.add(center);
+  var centerCore = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.55, 0),
+    new THREE.MeshBasicMaterial({ color: 0x58a6ff })
+  );
+  centerCore.position.y = 1.1;
+  world.add(centerCore);
+
+  var peerGroup = new THREE.Group();
+  world.add(peerGroup);
+
+  function clearPeers() {
+    while (peerGroup.children.length) {
+      var child = peerGroup.children.pop();
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) child.material.dispose();
+      peerGroup.remove(child);
+    }
+  }
+
+  // Peers come only from a real snapshot. Relative offsets only; when no
+  // coarse position is present, peers sit on a plain radial ring.
+  function renderPeers(data) {
+    clearPeers();
+    var peers = (data && data.peers) || {};
+    var ids = Object.keys(peers);
+    var selfGps = data && data.self && data.self.telemetry && data.self.telemetry.gps;
+    ids.forEach(function (id, idx) {
+      var p = peers[id] || {};
+      var pGps = p.telemetry && p.telemetry.gps;
+      var x, z;
+      if (selfGps && pGps && typeof selfGps.lat === "number" && typeof pGps.lat === "number") {
+        x = Math.max(-28, Math.min(28, (pGps.lon - selfGps.lon) * 4000));
+        z = Math.max(-28, Math.min(28, -(pGps.lat - selfGps.lat) * 4000));
+      } else {
+        var angle = (idx / Math.max(ids.length, 1)) * Math.PI * 2;
+        x = Math.cos(angle) * 14;
+        z = Math.sin(angle) * 14;
+      }
+      var via = String(p.via || "");
+      var color = via.indexOf("WEBRTC") === 0 ? 0xd29922 : 0x3fb950;
+      var node = new THREE.Mesh(
+        new THREE.ConeGeometry(0.95, 2.2, 4),
+        new THREE.MeshBasicMaterial({ color: color })
+      );
+      node.position.set(x, 1.1, z);
+      peerGroup.add(node);
+      var ble = p.telemetry && p.telemetry.rf_ble && p.telemetry.rf_ble.visible_devices;
+      if (typeof ble === "number" && ble > 0) {
+        var halo = new THREE.Mesh(
+          new THREE.RingGeometry(1.4, 1.4 + Math.min(ble * 0.18, 3.2), 40),
+          new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.3, side: THREE.DoubleSide })
+        );
+        halo.rotation.x = Math.PI / 2;
+        halo.position.set(x, 0.05, z);
+        peerGroup.add(halo);
+      }
+      var lineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.7, 0),
+        new THREE.Vector3(x, 0.7, z)
+      ]);
+      peerGroup.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: color, transparent: true, opacity: 0.65 })));
+    });
+  }
+
+  // Bidirectional link: snapshots in, ping out.
+  var ws = null;
+  var lastSnapshotAt = 0;
+  var reconnectTimer = null;
+
+  function setChip(live) {
+    chip.textContent = live ? "LIVE" : "UNAVAILABLE";
+    chip.className = live ? "live" : "";
+  }
+
+  function sendPing() {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: "ping" }));
+    }
+  }
+
+  function connect() {
+    try { ws = new WebSocket(endpoint); } catch (e) { scheduleReconnect(); return; }
+    ws.onopen = function () { sendPing(); };
+    ws.onmessage = function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data || typeof data !== "object" || !("peers" in data)) return;
+      lastSnapshotAt = Date.now();
+      renderPeers(data);
+      setChip(true);
+    };
+    ws.onclose = function () {
+      setChip(false);
+      clearPeers();
+      scheduleReconnect();
+    };
+    ws.onerror = function () {
+      setChip(false);
+      try { ws.close(); } catch (e) { /* already closed */ }
+    };
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(function () {
+      reconnectTimer = null;
+      connect();
+    }, 3000);
+  }
+
+  setInterval(function () {
+    if (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastSnapshotAt > 6000) {
+      setChip(false);
+    }
+  }, 1000);
+
+  connect();
+
+  // Pointer orbit + tap-to-ping + pinch zoom.
+  var pointers = {};
+  var downAt = null;
+  var pinchDist = 0;
+
+  container.addEventListener("pointerdown", function (e) {
+    pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    downAt = { x: e.clientX, y: e.clientY, t: Date.now() };
+    container.setPointerCapture(e.pointerId);
+  });
+  container.addEventListener("pointermove", function (e) {
+    var prev = pointers[e.pointerId];
+    if (!prev) return;
+    var ids = Object.keys(pointers);
+    if (ids.length === 2) {
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var a = pointers[ids[0]], b = pointers[ids[1]];
+      var d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDist > 0) radius *= pinchDist / Math.max(d, 1);
+      pinchDist = d;
+      placeCamera();
+      return;
+    }
+    theta -= (e.clientX - prev.x) * 0.005;
+    phi -= (e.clientY - prev.y) * 0.005;
+    pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    placeCamera();
+  });
+  function endPointer(e) {
+    var wasTap = downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 6 &&
+      Date.now() - downAt.t < 400 && Object.keys(pointers).length === 1;
+    delete pointers[e.pointerId];
+    if (Object.keys(pointers).length < 2) pinchDist = 0;
+    downAt = null;
+    if (wasTap) sendPing();
+  }
+  container.addEventListener("pointerup", endPointer);
+  container.addEventListener("pointercancel", endPointer);
+  container.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    radius *= e.deltaY > 0 ? 1.08 : 0.92;
+    placeCamera();
+  }, { passive: false });
+
+  function animate() {
+    requestAnimationFrame(animate);
+    center.rotation.y += 0.015;
+    centerCore.rotation.y -= 0.01;
+    world.rotation.y += 0.0006;
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  window.addEventListener("resize", function () {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+})();
+</script>
+</body>
+</html>
