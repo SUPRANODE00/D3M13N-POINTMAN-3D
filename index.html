@@ -91,6 +91,151 @@
   centerCore.position.y = 1.1;
   world.add(centerCore);
 
+
+  // Intrinsic backbone, in-scene only: double-plane parallel tunnel,
+  // digit towers -9..+9 (shared root zero), binary pin dots per digit
+  // (IN inward, OUT outward). Addressing is unbounded; rendering is a
+  // finite magnification slice. No labels or panels on screen.
+  var magnification = 2;
+  var backboneGroup = new THREE.Group();
+  world.add(backboneGroup);
+
+  function disposeGroup(group) {
+    while (group.children.length) {
+      var child = group.children.pop();
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) child.material.dispose();
+      group.remove(child);
+    }
+  }
+
+  function dot(x, y, z, r, color, opacity) {
+    var m = new THREE.Mesh(
+      new THREE.SphereGeometry(r, 10, 10),
+      new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: opacity })
+    );
+    m.position.set(x, y, z);
+    backboneGroup.add(m);
+    return m;
+  }
+
+  function tunnelLine(a, b, color, opacity) {
+    var geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+    backboneGroup.add(new THREE.Line(geo,
+      new THREE.LineBasicMaterial({ color: color, transparent: true, opacity: opacity })));
+  }
+
+  function buildBackbone() {
+    disposeGroup(backboneGroup);
+    var half = magnification === 0 ? 0 : Math.pow(2, magnification - 1);
+    var stackLayers = Math.min(half * 2 + 1, 9); // finite visual slice
+    var frontY = 2.4, backY = -2.4, towerR = 24;
+
+    // Double-plane parallel tunnel: two ring planes offset in depth.
+    [frontY, backY].forEach(function (y, planeIdx) {
+      [9, 18, 27].forEach(function (r) {
+        var ring = new THREE.Mesh(
+          new THREE.RingGeometry(r - 0.07, r, 96),
+          new THREE.MeshBasicMaterial({
+            color: planeIdx === 0 ? 0x1f6feb : 0xd29922,
+            side: THREE.DoubleSide, transparent: true,
+            opacity: magnification >= 4 ? 0.55 : 0.28
+          })
+        );
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = y;
+        backboneGroup.add(ring);
+      });
+    });
+    // Tunnel axis through the root center.
+    tunnelLine(new THREE.Vector3(0, backY, 0), new THREE.Vector3(0, frontY, 0), 0x58a6ff, 0.8);
+    dot(0, 0, 0, 0.32, 0xe6edf3, 0.95);
+
+    // Digit towers -9..+9 around the radar; row 0 is the shared root.
+    for (var row = -9; row <= 9; row++) {
+      var digit = Math.abs(row);
+      var angle = ((row + 9) / 19) * Math.PI * 2;
+      var ux = Math.cos(angle), uz = Math.sin(angle);
+      var x = ux * towerR, z = uz * towerR;
+      var planeY = row > 0 ? frontY : (row < 0 ? backY : 0);
+      var color = row > 0 ? 0x3fb950 : (row < 0 ? 0xd29922 : 0xe6edf3);
+      var height = 0.8 + digit * 0.42;
+
+      for (var layer = 0; layer < stackLayers; layer++) {
+        var ly = planeY + (layer - (stackLayers - 1) / 2) * 0.55;
+        var tower = new THREE.Mesh(
+          new THREE.BoxGeometry(0.85, height, 0.85),
+          new THREE.MeshBasicMaterial({
+            color: color, wireframe: layer !== Math.floor(stackLayers / 2),
+            transparent: true, opacity: layer === Math.floor(stackLayers / 2) ? 0.9 : 0.35
+          })
+        );
+        tower.position.set(x, ly + height / 2 - 0.4, z);
+        backboneGroup.add(tower);
+      }
+
+      // Tunnel lane: front +digit and back -digit meet through root.
+      if (digit > 0 && magnification >= 1) {
+        var a = new THREE.Vector3(x, planeY, z);
+        tunnelLine(a, new THREE.Vector3(0, 0, 0), color,
+          magnification >= 4 ? 0.5 : 0.18);
+      }
+
+      // Binary pin dots: BCD bits B3..B0, IN inward / OUT outward.
+      if (magnification >= 1) {
+        for (var bit = 3; bit >= 0; bit--) {
+          var on = ((digit >> bit) & 1) === 1;
+          var py = planeY + 0.6 + (3 - bit) * 0.55;
+          if (magnification >= 2) {
+            dot(ux * (towerR - 1.15), py, uz * (towerR - 1.15),
+              on ? 0.17 : 0.1, 0x58a6ff, on ? 0.95 : 0.25); // IN
+            dot(ux * (towerR + 1.15), py, uz * (towerR + 1.15),
+              on ? 0.17 : 0.1, color, on ? 0.95 : 0.25); // OUT
+          } else {
+            dot(x, py, z, on ? 0.16 : 0.09, color, on ? 0.95 : 0.25);
+          }
+        }
+      }
+      // Supplemental plane bit dot above the tower.
+      if (magnification >= 3) {
+        dot(x, planeY + height + 0.75, z, 0.15,
+          row > 0 ? 0x3fb950 : 0x8b949e, row > 0 ? 0.95 : 0.4);
+      }
+      // Finer pin circuitry ring at deep magnification.
+      if (magnification >= 5) {
+        var pinRing = new THREE.Mesh(
+          new THREE.RingGeometry(1.45, 1.55, 32),
+          new THREE.MeshBasicMaterial({ color: color, side: THREE.DoubleSide,
+            transparent: true, opacity: 0.45 })
+        );
+        pinRing.rotation.x = Math.PI / 2;
+        pinRing.position.set(x, planeY + 0.1, z);
+        backboneGroup.add(pinRing);
+      }
+    }
+
+    // Essentials-complex grouping arcs at the deepest level.
+    if (magnification >= 6) {
+      for (var g = 0; g < 5; g++) {
+        var arcPts = [];
+        for (var i = 0; i <= 24; i++) {
+          var aa = (g / 5 + i / 24 / 5) * Math.PI * 2;
+          arcPts.push(new THREE.Vector3(Math.cos(aa) * 29.5,
+            g % 2 ? backY : frontY, Math.sin(aa) * 29.5));
+        }
+        backboneGroup.add(new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(arcPts),
+          new THREE.LineBasicMaterial({ color: 0xbc8cff, transparent: true, opacity: 0.6 })));
+      }
+    }
+  }
+  buildBackbone();
+
+  function cycleMagnification() {
+    magnification = (magnification + 1) % 7;
+    buildBackbone();
+  }
+
   var peerGroup = new THREE.Group();
   world.add(peerGroup);
 
@@ -230,9 +375,15 @@
     pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
     placeCamera();
   });
+  var lastTapAt = 0;
   function endPointer(e) {
     var wasTap = downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 6 &&
       Date.now() - downAt.t < 400 && Object.keys(pointers).length === 1;
+    if (wasTap) {
+      var now = Date.now();
+      if (now - lastTapAt < 380) { cycleMagnification(); lastTapAt = 0; }
+      else lastTapAt = now;
+    }
     delete pointers[e.pointerId];
     if (Object.keys(pointers).length < 2) pinchDist = 0;
     downAt = null;
@@ -240,6 +391,7 @@
   }
   container.addEventListener("pointerup", endPointer);
   container.addEventListener("pointercancel", endPointer);
+  container.addEventListener("dblclick", function () { cycleMagnification(); });
   container.addEventListener("wheel", function (e) {
     e.preventDefault();
     radius *= e.deltaY > 0 ? 1.08 : 0.92;
@@ -251,6 +403,7 @@
     center.rotation.y += 0.015;
     centerCore.rotation.y -= 0.01;
     world.rotation.y += 0.0006;
+    backboneGroup.rotation.y -= 0.0011;
     renderer.render(scene, camera);
   }
   animate();
